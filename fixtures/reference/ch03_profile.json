@@ -1,0 +1,45 @@
+{
+  "id": "ch03_profile",
+  "provenance": "Reference transcript written during book development by an LLM (Claude Opus 5.5) acting as the agent; not a live API recording. Tool calls in it are executed for real when replayed, so all numbers are computed from your local data.",
+  "notes": "Includes a realistic mid-run error (non-unique index) that the agent diagnoses and recovers from.",
+  "model": "reference",
+  "turns": [
+    {
+      "text": "Starting with the structural and distributional layers for each table, plus a scan for sentinel values and impossible dates.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "# Structural + distributional + quality layers, table by table, with evidence\ndef profile(name, df):\n    print(f\"\\n## {name}: {len(df):,} rows x {df.shape[1]} cols; exact duplicate rows: {df.duplicated().sum():,}\")\n    for c in df.columns:\n        s = df[c]\n        line = f\"  {c:<22} {str(s.dtype):<15} null={s.isna().mean():6.1%}  distinct={s.nunique():,}\"\n        if pd.api.types.is_numeric_dtype(s) and s.dtype != bool:\n            line += f\"  min={s.min():.4g} p50={s.median():.4g} max={s.max():.4g}\"\n            if (s < 0).any():\n                line += f\"  negative={(s < 0).mean():.1%}\"\n        elif pd.api.types.is_datetime64_any_dtype(s):\n            line += f\"  range={s.min():%Y-%m-%d}..{s.max():%Y-%m-%d}\"\n        else:\n            line += f\"  top={s.value_counts().index[0]!r:.40}\"\n        print(line)\nfor name in [\"accounts\", \"events\", \"tickets\"]:\n    profile(name, globals()[name])\n\n# Suspicious spikes at round values (sentinels) and impossible dates\nprint(\"\\nbirth_year value counts at extremes:\", accounts.birth_year.value_counts().sort_index().head(3).to_dict())\nprint(\"accounts created after the extraction date (2026-06-30):\", (accounts.created_at > \"2026-06-30\").sum())\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Structural findings so far: 1,204 exact duplicate event rows, 0.6% null event_ts, 73% null region_code, a 1900 spike in birth_year, 12 accounts created after the extraction date. Now the quality layer by segment: where do the null timestamps and null region codes sit?",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "# Quality layer by segment: where are the null timestamps, and where is region_code null?\nev = events.copy()\nev[\"week\"] = ev[\"event_id\"].map(events.dropna(subset=[\"event_ts\"]).set_index(\"event_id\")[\"event_ts\"].dt.to_period(\"W\").astype(str))\nnull_ts = ev[ev.event_ts.isna()]\nprint(\"null event_ts by app_version x region_code:\")\nprint(null_ts.groupby([\"app_version\", \"region_code\"], dropna=False).size().to_string())\n# we cannot place null-timestamp rows in time directly; use neighbouring event_ids (ids are time-ordered)\nids = events.dropna(subset=[\"event_ts\"]).drop_duplicates(\"event_id\").set_index(\"event_id\")[\"event_ts\"].sort_index()\npos = np.searchsorted(ids.index.to_numpy(), null_ts.event_id.to_numpy())\napprox = ids.iloc[np.clip(pos, 0, len(ids) - 1)].dt.date\nprint(\"approximate dates of null-timestamp events (from neighbouring ids):\", approx.min(), \"to\", approx.max())\n\nprint(\"\\nregion_code null share by month (events):\")\nm = events.dropna(subset=[\"event_ts\"])\nprint(m.groupby(m.event_ts.dt.to_period(\"M\"))[\"region_code\"].apply(lambda s: s.isna().mean()).loc[\"2026-01\":\"2026-04\"].round(3).to_string())\n\n# Relational layer: which account columns separate eventual cancellers? (leakage screen)\nfrom sklearn.metrics import roc_auc_score\ny = accounts.account_id.isin(cancellations.account_id)\nfor c in [\"lifetime_revenue\", \"birth_year\"]:\n    a = roc_auc_score(y, accounts[c]); print(f\"AUC of accounts.{c} vs ever-cancelled: {max(a, 1-a):.3f}\")\nprint(\"accounts.account_status vs ever-cancelled agreement:\", ((accounts.account_status == \"cancelled\") == y).mean())\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The lookup failed because event_id is not unique: the 1,204 duplicate rows share their ids. That confirms the duplicates are byte-identical copies (a retry bug), not distinct events. De-duplicating before the lookup and retrying.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "# Quality layer by segment: where are the null timestamps, and where is region_code null?\nnull_ts = events[events.event_ts.isna()].drop_duplicates()\nprint(\"null event_ts by app_version x region_code:\")\nprint(null_ts.groupby([\"app_version\", \"region_code\"], dropna=False).size().to_string())\n# we cannot place null-timestamp rows in time directly; use neighbouring event_ids (ids are time-ordered)\nids = events.dropna(subset=[\"event_ts\"]).drop_duplicates(\"event_id\").set_index(\"event_id\")[\"event_ts\"].sort_index()\npos = np.searchsorted(ids.index.to_numpy(), null_ts.event_id.to_numpy())\napprox = ids.iloc[np.clip(pos, 0, len(ids) - 1)].dt.date\nprint(\"approximate dates of null-timestamp events (from neighbouring ids):\", approx.min(), \"to\", approx.max())\n\nprint(\"\\nregion_code null share by month (events):\")\nm = events.dropna(subset=[\"event_ts\"])\nprint(m.groupby(m.event_ts.dt.to_period(\"M\"))[\"region_code\"].apply(lambda s: s.isna().mean()).loc[\"2026-01\":\"2026-04\"].round(3).to_string())\n\n# Relational layer: which account columns separate eventual cancellers? (leakage screen)\nfrom sklearn.metrics import roc_auc_score\ny = accounts.account_id.isin(cancellations.account_id)\nfor c in [\"lifetime_revenue\", \"birth_year\"]:\n    a = roc_auc_score(y, accounts[c]); print(f\"AUC of accounts.{c} vs ever-cancelled: {max(a, 1-a):.3f}\")\nprint(\"accounts.account_status vs ever-cancelled agreement:\", ((accounts.account_status == \"cancelled\") == y).mean())\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "## Data-quality report (draft)\n\nSemantic-type notes: `amt` is signed currency (6.2% negative, symmetric range to +7.97, consistent with refunds, as the context states); `event_id`, `account_id`, `ticket_id` are identifiers, not quantities; `birth_year` is an integer year with a sentinel; `region_code` is categorical and only exists after the March 2026 migration; `ticket_text` is free text (883 distinct strings, templated patterns).\n\n| issue | rows affected | likely cause (hypothesis) | proposed action | owner decision |\n|---|---|---|---|---|\n| Exact duplicate events | 1,204 | Client retry bug: identical rows including `event_id` | De-duplicate on all columns; assert `event_id` unique afterwards | PENDING |\n| Null `event_ts` | 8,418 unique events, all app v5.0 in NE, ~2026-04-06 to 04-19 | v5.0 client failed to send timestamps (NE canary) | Exclude from time-based features and labels; **flag** affected accounts; do not impute | PENDING |\n| Null `region_code` | 73% of events; 100% before 2026-03, 0% after | Schema migration on 2026-03-01 | Not a defect. Use `accounts.billing_region` for region | PENDING |\n| `birth_year` = 1900 | 348 accounts | Sentinel for \"unknown\" | Convert to missing; keep out of model features (constraint) | PENDING |\n| `created_at` after extraction date | 12 accounts | Timezone or import bug | Treat signup date as unknown; exclude from tenure features | PENDING |\n| Negative `amt` | 6.2% of events | Refunds (per context) | Keep; derive refund features | PENDING |\n| `account_status`, `lifetime_revenue` | all accounts | Computed at extraction time | Leakage: `account_status` agrees 100% with ever-cancelled, `lifetime_revenue` has AUC 0.74 against it. Ban as features | PENDING |\n\nRelational note: no single allowed column separates eventual cancellers strongly; the two strongest separators are exactly the two banned extraction-time columns, which is what leakage looks like in a profile.",
+      "tool_calls": []
+    }
+  ]
+}

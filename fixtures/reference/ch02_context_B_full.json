@@ -1,0 +1,34 @@
+{
+  "id": "ch02_context_B_full",
+  "provenance": "Reference transcript written during book development by an LLM (Claude Opus 5.5) acting as the agent; not a live API recording. Tool calls in it are executed for real when replayed, so all numbers are computed from your local data.",
+  "notes": "Same request with all three context layers.",
+  "model": "reference",
+  "turns": [
+    {
+      "text": "Following the context: I'll use the defined churned_30d label on monthly snapshots, drop duplicate and corrupt events, use billing_region, and compute only point-in-time features from the 30 days before each snapshot.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "from apa.data.snapshots import build_panel, clean_events\ntables = dict(accounts=accounts, events=events)\nn_null = events[\"event_ts\"].isna().sum()\nprint(f\"events with null event_ts (corrupt, excluded): {n_null:,}\")\nprint(f\"exact duplicate rows (retry bug, removed): {events.duplicated().sum():,}\")\n\npanel = build_panel(tables, \"2025-06-01\", \"2026-05-01\")\nne = panel[panel[\"billing_region\"] == \"NE\"].copy()\nprint(f\"NE account-snapshots: {len(ne):,}   churn rate: {ne['churned_30d'].mean():.3f}\")\n\nev = clean_events(events)\ndef window(df, tcol, s, days=30):\n    return df[(df[tcol] < s) & (df[tcol] >= s - pd.Timedelta(days=days))]\n\nparts = []\nfor s, g in ne.groupby(\"snapshot_date\"):\n    g = g.copy()\n    e = window(ev, \"event_ts\", s)\n    t = window(tickets, \"created_at\", s)\n    g[\"actions_30d\"] = g.account_id.map(e[e.event_type == \"billable_action\"].groupby(\"account_id\").size()).fillna(0)\n    g[\"refund_share_30d\"] = g.account_id.map(e.groupby(\"account_id\")[\"amt\"].apply(lambda x: (x < 0).mean()))\n    g[\"tickets_30d\"] = g.account_id.map(t.groupby(\"account_id\").size()).fillna(0)\n    g[\"resolution_h_30d\"] = g.account_id.map(t.groupby(\"account_id\")[\"resolution_hours\"].median())\n    g[\"tenure_days\"] = (s - g[\"created_at\"]).dt.days\n    g[\"on_offer\"] = g.account_id.isin(retention_offers[(retention_offers.offered_at < s) &\n                     (retention_offers.offered_at >= s - pd.Timedelta(weeks=8))].account_id).astype(int)\n    parts.append(g)\nne = pd.concat(parts)\nne[\"is_basic\"] = (ne[\"plan\"] == \"basic\").astype(int)\n\nfrom sklearn.metrics import roc_auc_score\nrows = []\nfor c in [\"days_since_last_action\", \"actions_30d\", \"tickets_30d\", \"resolution_h_30d\",\n          \"refund_share_30d\", \"is_basic\", \"tenure_days\", \"on_offer\"]:\n    x = ne[c].astype(float); ok = x.notna()\n    auc = roc_auc_score(ne.loc[ok, \"churned_30d\"], x[ok])\n    rows.append((c, round(max(auc, 1 - auc), 3), \"+\" if auc > 0.5 else \"-\", f\"{ok.mean():.0%}\"))\nprint(pd.DataFrame(rows, columns=[\"feature\", \"AUC\", \"sign\", \"coverage\"]).sort_values(\"AUC\", ascending=False).to_string(index=False))\nne.to_parquet(\"ne_panel.parquet\")\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The ranking is dominated by recent activity. Before reporting, I'll check whether the ticket association is stable across periods and how much of it looks like exit behavior.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "ne = pd.read_parquet(\"ne_panel.parquet\")\nne[\"period\"] = np.where(ne.snapshot_date >= \"2026-04-01\", \"Apr-May 2026\", \"before\")\nprint(ne.groupby(\"period\")[[\"churned_30d\", \"tickets_30d\", \"is_basic\"]].mean().round(3))\n# does the ticket association hold within plan and period?\nne[\"has_ticket\"] = (ne.tickets_30d > 0).astype(int)\nprint(ne.pivot_table(index=\"period\", columns=\"has_ticket\", values=\"churned_30d\", aggfunc=\"mean\").round(3))\n# tickets filed in the final 7 days before an account's last action (exit tickets?)\nt = tickets.merge(ne[ne.churned_30d == 1][[\"account_id\", \"snapshot_date\"]], on=\"account_id\")\nt = t[(t.created_at >= t.snapshot_date - pd.Timedelta(days=30)) & (t.created_at < t.snapshot_date + pd.Timedelta(days=30))]\nprint(\"ticket topics near churn (keyword share):\",\n      t.ticket_text.str.contains(\"cancel|close my account\", case=False).mean().round(3))\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "**Predictors of 30-day churn in NE** (28,337 account-snapshots, Jun 2025 to May 2026, churn rate 2.5%; 1,204 duplicate and 8,425 corrupt-timestamp events excluded):\n\n| feature | AUC | note |\n|---|---|---|\n| days_since_last_action | 0.84 | engagement recency; a leading indicator, not a lever |\n| actions_30d (fewer = riskier) | 0.78 | same signal, seen as volume |\n| tickets_30d | 0.67 | **flagged as symptom** per context; see below |\n| refund_share_30d, tenure, plan=basic | 0.56 to 0.59 | weak |\n| on_offer | 0.50 | no association despite offers going to at-risk accounts: worth a causal look |\n\nChecks on tickets: accounts with a recent ticket churn more both before April 2026 (6.5% vs 1.2%) and after (8.9% vs 3.3%), and about half of tickets near churn mention cancelling, which is consistent with exit behavior rather than a cause. I am not recommending ticket reduction as an intervention.\n\nCaveats: churn rose from 2.0% to 5.0% in Apr to May 2026, overlapping the v5.0 corrupt-timestamp cohort, so part of that rise may be a measurement artifact of excluded events. `resolution_h_30d` covers only 17% of rows. Birth year was not used, per the constraints.",
+      "tool_calls": []
+    }
+  ]
+}

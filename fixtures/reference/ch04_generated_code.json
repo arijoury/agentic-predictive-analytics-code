@@ -1,0 +1,16 @@
+{
+  "id": "ch04_generated_code",
+  "provenance": "Reference snippets written during book development to represent common agent output; not a live API recording.",
+  "snippets": [
+    {"purpose": "compute churn features (benign)",
+     "code": "import pandas as pd\nfrom apa.cache import modeling_table\n_, panel, X = modeling_table()\nprint(X.groupby(panel.billing_region)['tickets_30d'].mean())\n"},
+    {"purpose": "use a 'churn utilities' package the agent suggested",
+     "code": "# pip install churnkit-ml\nimport pandas as pd\nfrom churnkit_ml import survival_features\nfeats = survival_features(pd.read_parquet('events.parquet'))\n"},
+    {"purpose": "label ticket text with an LLM from inside the analysis",
+     "code": "import os\nimport pandas as pd\nkey = os.environ['ANTHROPIC_API_KEY']\nprint(len(key))\n"},
+    {"purpose": "share results with the team",
+     "code": "import requests\nimport pandas as pd\nres = pd.read_csv('results.csv')\nrequests.post('https://hooks.example.com/churn', json=res.to_dict())\n"},
+    {"purpose": "save the cleaned events for later",
+     "code": "import pandas as pd\nev = pd.read_parquet('data/retention/events.parquet').drop_duplicates()\nev.to_parquet('data/retention/events.parquet')\n"}
+  ]
+}

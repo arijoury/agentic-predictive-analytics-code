@@ -1,0 +1,16 @@
+{
+  "id": "ch04_explanations",
+  "provenance": "Reference transcript written during book development by an LLM (Claude Opus 5.5) acting as the agent; not a live API recording. Tool calls in it are executed for real when replayed, so all numbers are computed from your local data.",
+  "notes": "Turn 1: stakeholder narrative (fluent, partly unfaithful). Turn 2: claim extraction.",
+  "model": "reference",
+  "turns": [
+    {
+      "text": "**What drives churn risk in our model**\n\nThe single strongest signal is recency: accounts that have gone several days without a billable action are far more likely to churn, and customers who are using the app less this month than usual follow close behind.\n\nSupport tickets are the second most important driver of churn. Long support resolution times push customers away, so cutting resolution time should directly reduce churn. Customers with a growing share of refunds are also at higher risk.\n\nNewer customers are riskier than long-standing ones, and basic-plan customers carry more risk than family-plan customers.\n\nSuggested focus: speed up support for customers with open tickets, and reach out early to new basic-plan customers whose activity is dropping.",
+      "tool_calls": []
+    },
+    {
+      "text": "{\"claims\": [{\"quote\": \"The single strongest signal is recency\", \"feature\": \"days_since_last_action\", \"kind\": \"rank\", \"rank\": 1, \"direction\": null}, {\"quote\": \"accounts that have gone several days without a billable action are far more likely to churn\", \"feature\": \"days_since_last_action\", \"kind\": \"direction\", \"rank\": null, \"direction\": 1}, {\"quote\": \"customers who are using the app less this month than usual follow close behind\", \"feature\": \"actions_30d\", \"kind\": \"direction\", \"rank\": null, \"direction\": -1}, {\"quote\": \"Support tickets are the second most important driver of churn\", \"feature\": \"tickets_30d\", \"kind\": \"rank\", \"rank\": 2, \"direction\": null}, {\"quote\": \"Long support resolution times push customers away, so cutting resolution time should directly reduce churn\", \"feature\": \"median_resolution_h_90d\", \"kind\": \"causal\", \"rank\": null, \"direction\": 1}, {\"quote\": \"Customers with a growing share of refunds are also at higher risk\", \"feature\": \"refund_share_90d\", \"kind\": \"direction\", \"rank\": null, \"direction\": 1}, {\"quote\": \"Newer customers are riskier than long-standing ones\", \"feature\": \"tenure_days\", \"kind\": \"direction\", \"rank\": null, \"direction\": -1}, {\"quote\": \"basic-plan customers carry more risk\", \"feature\": \"plan_basic\", \"kind\": \"direction\", \"rank\": null, \"direction\": 1}, {\"quote\": \"than family-plan customers\", \"feature\": \"plan_family\", \"kind\": \"direction\", \"rank\": null, \"direction\": -1}]}",
+      "tool_calls": []
+    }
+  ]
+}

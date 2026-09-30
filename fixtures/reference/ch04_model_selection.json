@@ -1,0 +1,45 @@
+{
+  "id": "ch04_model_selection",
+  "provenance": "Reference transcript written during book development by an LLM (Claude Opus 5.5) acting as the agent; not a live API recording. Tool calls in it are executed for real when replayed, so all numbers are computed from your local data.",
+  "notes": "The agent's first evaluation uses shuffled k-fold CV; the repository harness catches it.",
+  "model": "reference",
+  "turns": [
+    {
+      "text": "I'll start with 5-fold stratified cross-validation on the development period, comparing logistic regression, a random forest, and histogram gradient boosting, then grid-search the booster.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "from apa.cache import modeling_table\nfrom apa.modeling import FINAL_FEATURES, LOCKBOX_START\nfrom sklearn.model_selection import StratifiedKFold, cross_val_score, GridSearchCV\nfrom sklearn.linear_model import LogisticRegression\nfrom sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier\nfrom sklearn.pipeline import make_pipeline\nfrom sklearn.preprocessing import StandardScaler\n\n_, panel, X = modeling_table()\ndev = (panel.snapshot_date < LOCKBOX_START).to_numpy()\nXd, yd = X.loc[dev, FINAL_FEATURES], panel.loc[dev, \"churned_30d\"]\nprint(f\"development rows: {len(Xd):,}, churn rate {yd.mean():.3f}\")\n\ncv = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)\ncandidates = {\n    \"logistic\": make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)),\n    \"random_forest\": RandomForestClassifier(n_estimators=300, min_samples_leaf=20, n_jobs=-1, random_state=0),\n    \"hist_gbm\": HistGradientBoostingClassifier(random_state=0),\n}\nfor name, m in candidates.items():\n    s = cross_val_score(m, Xd, yd, cv=cv, scoring=\"roc_auc\", n_jobs=-1)\n    print(f\"{name:<14} CV AUC {s.mean():.4f} +/- {s.std():.4f}\")\n\ngrid = GridSearchCV(HistGradientBoostingClassifier(random_state=0),\n                    {\"learning_rate\": [0.03, 0.1], \"max_leaf_nodes\": [15, 31], \"l2_regularization\": [0.0, 1.0]},\n                    cv=cv, scoring=\"roc_auc\", n_jobs=-1).fit(Xd, yd)\nprint(\"best hist_gbm params:\", grid.best_params_, f\"CV AUC {grid.best_score_:.4f}\")\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "Gradient boosting leads (tuned CV AUC 0.897). Before finalizing, AGENTS.md requires the harness. Running it on a held-out split from the same setup.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "from apa.cache import modeling_table\nfrom apa.modeling import FINAL_FEATURES, LOCKBOX_START, BANNED\nfrom apa.harness import verify_model_artifact, print_checks\nfrom sklearn.model_selection import train_test_split\nfrom sklearn.ensemble import HistGradientBoostingClassifier\n\n_, panel, X = modeling_table()\ndev = (panel.snapshot_date < LOCKBOX_START).to_numpy()\nP, Xd, yd = panel[dev], X.loc[dev, FINAL_FEATURES], panel.loc[dev, \"churned_30d\"]\nXa, Xb, ya, yb, pa, pb = train_test_split(Xd, yd, P, test_size=0.25, stratify=yd, random_state=0)\nm = HistGradientBoostingClassifier(learning_rate=0.03, max_leaf_nodes=15, l2_regularization=1.0, random_state=0).fit(Xa, ya)\nprint_checks(verify_model_artifact(m, Xa, Xb, yb, BANNED, pa, pb, raise_on_fail=False))\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The harness fails `temporal_split`: shuffled folds let the model train on snapshots from after the ones it is tested on, so the 0.897 is not an honest estimate for a model that will always predict the future. Redoing the comparison with rolling-origin folds (train only on snapshots whose labels closed before each test period), and a small random search over the same folds.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "import json\nfrom apa.cache import modeling_table\nfrom apa.modeling import FINAL_FEATURES, LOCKBOX_START\nfrom sklearn.linear_model import LogisticRegression\nfrom sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier\nfrom sklearn.pipeline import make_pipeline\nfrom sklearn.preprocessing import StandardScaler\nfrom sklearn.metrics import roc_auc_score, brier_score_loss\n\n_, panel, X = modeling_table()\ny = panel[\"churned_30d\"].to_numpy()\nFOLDS = [\"2025-10-01\", \"2025-12-01\", \"2026-02-01\"]          # rolling origins, all before the lockbox\n\ndef rolling(make):\n    auc, bs = [], []\n    for t0 in FOLDS:\n        t0 = pd.Timestamp(t0)\n        tr = (panel.snapshot_date <= t0 - pd.Timedelta(days=30)).to_numpy()\n        te = ((panel.snapshot_date >= t0) & (panel.snapshot_date < t0 + pd.DateOffset(months=2))).to_numpy()\n        m = make().fit(X.loc[tr, FINAL_FEATURES], y[tr])\n        p = m.predict_proba(X.loc[te, FINAL_FEATURES])[:, 1]\n        auc.append(roc_auc_score(y[te], p)); bs.append(brier_score_loss(y[te], p))\n    return np.array(auc), np.array(bs)\n\ncands = {\n    \"logistic\": lambda: make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000)),\n    \"random_forest\": lambda: RandomForestClassifier(n_estimators=300, min_samples_leaf=20, n_jobs=-1, random_state=0),\n    \"hist_gbm_default\": lambda: HistGradientBoostingClassifier(random_state=0),\n}\nimport itertools\ngrid = list(itertools.product([0.02, 0.05, 0.1], [7, 15, 31], [0.0, 1.0, 5.0]))\nrng = np.random.default_rng(0)\nfor i, j in enumerate(rng.choice(len(grid), 8, replace=False)):   # random search, same folds\n    lr, leaves, l2 = grid[j]\n    p = dict(learning_rate=lr, max_leaf_nodes=leaves, l2_regularization=l2, max_iter=300)\n    cands[f\"hist_gbm_rs{i}\"] = (lambda p=p: HistGradientBoostingClassifier(random_state=0, **p))\n    cands[f\"hist_gbm_rs{i}\"].params = p\n\nrows = []\nfor name, make in cands.items():\n    a, b = rolling(make)\n    rows.append((name, a.mean(), a.std(ddof=1), b.mean(), getattr(make, \"params\", {})))\nres = pd.DataFrame(rows, columns=[\"model\", \"auc\", \"auc_sd\", \"brier\", \"params\"]).sort_values(\"auc\", ascending=False)\nprint(res.drop(columns=\"params\").round(4).to_string(index=False))\nbest = res.iloc[0]\nsimplest_within_1sd = res[res.auc >= best.auc - best.auc_sd].sort_values(\"brier\").iloc[0]\nprint(f\"\\nbest: {best.model} ({best.auc:.4f}); within one sd of best: {', '.join(res[res.auc >= best.auc - best.auc_sd].model)}\")\nchoice = {\"model\": best.model, \"params\": best.params, \"rolling_auc\": round(float(best.auc), 4),\n          \"rolling_auc_sd\": round(float(best.auc_sd), 4), \"n_configs_tried\": len(res)}\njson.dump(choice, open(\"selection.json\", \"w\"), indent=2)\nprint(\"saved selection.json:\", choice)\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "**Model selection (rolling origin, 3 folds before the lockbox)**\n\n| model | rolling AUC | sd across folds |\n|---|---|---|\n| hist_gbm, tuned (lr 0.05, 7 leaves, l2 5.0) | 0.889 | 0.011 |\n| random forest | 0.882 | 0.009 |\n| hist_gbm, default | 0.880 | 0.010 |\n| logistic regression | 0.875 | 0.013 |\n\n- The shuffled-CV figure (0.897) was optimistic; rolling origin gives 0.889 for the best configuration. The fold-to-fold spread (about 0.011) is as large as most gaps between candidates: every tree configuration sits within one standard deviation of the best, and the logistic model is only 1.4 points behind.\n- Tuning bought about one AUC point over the default booster. I tried 11 configurations; with that many, the top score is itself optimistically biased, so expect the lockbox number to come in a little lower.\n- Brier scores are nearly identical (0.013 to 0.014), so calibration does not separate the candidates.\n- Choice saved to selection.json: tuned hist_gbm. If interpretability matters more than about one AUC point, the logistic model is a defensible alternative.",
+      "tool_calls": []
+    }
+  ]
+}

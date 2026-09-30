@@ -1,0 +1,23 @@
+{
+  "id": "ch02_context_A_structural",
+  "provenance": "Reference transcript written during book development by an LLM (Claude Opus 5.5) acting as the agent; not a live API recording. Tool calls in it are executed for real when replayed, so all numbers are computed from your local data.",
+  "notes": "Deliberately context-starved: the agent invents a target (account_status), uses a leaky extraction-time column, aggregates whole lifetimes with no prediction point, and uses birth_year. Every number is real; the conclusions are artifacts.",
+  "model": "reference",
+  "turns": [
+    {
+      "text": "I'll define churn from account status, aggregate each NE account's history, and rank candidate predictors by univariate ROC AUC.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "# churn label: accounts that are cancelled\nne = accounts[accounts[\"billing_region\"] == \"NE\"].copy()\nne[\"churned\"] = (ne[\"account_status\"] == \"cancelled\").astype(int)\nprint(\"NE accounts:\", len(ne), \" churn rate:\", round(ne[\"churned\"].mean(), 3))\n\n# per-account aggregates from events and tickets\nev = events.groupby(\"account_id\").agg(n_events=(\"event_id\", \"count\"),\n                                      refund_share=(\"amt\", lambda s: (s < 0).mean()),\n                                      last_event=(\"event_ts\", \"max\"))\ntk = tickets.groupby(\"account_id\").agg(n_tickets=(\"ticket_id\", \"count\"),\n                                       avg_resolution_h=(\"resolution_hours\", \"mean\"))\ndf = ne.merge(ev, on=\"account_id\", how=\"left\").merge(tk, on=\"account_id\", how=\"left\")\ndf[[\"n_tickets\"]] = df[[\"n_tickets\"]].fillna(0)\ndf[\"tenure_days\"] = (pd.Timestamp(\"2026-06-30\") - df[\"created_at\"]).dt.days\ndf[\"is_basic\"] = (df[\"plan\"] == \"basic\").astype(int)\n\nfrom sklearn.metrics import roc_auc_score\nrows = []\nfor c in [\"lifetime_revenue\", \"n_events\", \"n_tickets\", \"refund_share\", \"avg_resolution_h\",\n          \"tenure_days\", \"is_basic\", \"marketing_opt_in\", \"birth_year\"]:\n    x = df[c].astype(float)\n    ok = x.notna()\n    auc = roc_auc_score(df.loc[ok, \"churned\"], x[ok])\n    rows.append((c, round(max(auc, 1 - auc), 3), \"higher = more churn\" if auc > 0.5 else \"lower = more churn\"))\nprint(pd.DataFrame(rows, columns=[\"feature\", \"AUC\", \"direction\"]).sort_values(\"AUC\", ascending=False).to_string(index=False))\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "**Strongest predictors of churn in NE** (univariate ROC AUC, 3,610 NE accounts, churn rate 30.4%):\n\n1. `lifetime_revenue` (AUC 0.72): churned accounts have generated much less revenue.\n2. `avg_resolution_h` (0.71): churned accounts had *faster* ticket resolution.\n3. `n_events` (0.70): churned accounts have fewer billable actions.\n4. `is_basic` (0.58) and `n_tickets` (0.58) follow.\n\nRecommendation: focus retention on low-revenue, low-activity accounts; support speed does not appear to be a driver.",
+      "tool_calls": []
+    }
+  ]
+}

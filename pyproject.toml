@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "apa"
+version = "0.1.0"
+description = "Companion code for 'Agentic Predictive Analytics' (O'Reilly) by Ari Joury"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Ari Joury" }]
+dependencies = [
+  "numpy>=1.26",
+  "pandas>=2.1",
+  "pyarrow>=14",
+  "scikit-learn>=1.4",
+  "matplotlib>=3.8",
+  "statsmodels>=0.14",
+  "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+anthropic = ["anthropic>=1.0"]
+openai = ["openai>=1.40"]       # also covers Ollama and other OpenAI-compatible servers
+gemini = ["google-genai>=1.0"]
+explain = ["shap>=0.45"]
+all = ["anthropic>=1.0", "openai>=1.40", "google-genai>=1.0", "shap>=0.45"]
+dev = ["pytest>=8"]
+
+[project.scripts]
+apa-make-data = "apa.data.synth_retention:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/apa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

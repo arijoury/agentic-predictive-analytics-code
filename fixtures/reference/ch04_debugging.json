@@ -1,0 +1,34 @@
+{
+  "id": "ch04_debugging",
+  "provenance": "Reference transcript written during book development by an LLM (Claude Opus 5.5) acting as the agent; not a live API recording. Tool calls in it are executed for real when replayed, so all numbers are computed from your local data.",
+  "notes": "Socratic debugging. All three hypotheses are partly true; the transcript separates them with tests.",
+  "model": "reference",
+  "turns": [
+    {
+      "text": "Question 1: computing lockbox predictions and comparing observed with predicted churn by snapshot and region, with a per-slice AUC.",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "from apa.final_model import fit_final\nfrom sklearn.metrics import roc_auc_score\ntables, panel, X, model, dev, box, p = fit_final()\nL = panel.loc[box, [\"account_id\", \"snapshot_date\", \"billing_region\", \"plan\", \"churned_30d\"]].reset_index(drop=True)\nL[\"p\"] = p\nL.to_parquet(\"lockbox_preds.parquet\")\ng = L.groupby([\"snapshot_date\", \"billing_region\"]).agg(n=(\"p\", \"size\"), observed=(\"churned_30d\", \"mean\"), predicted=(\"p\", \"mean\"))\ng[\"gap_pts\"] = (g.observed - g.predicted) * 100\ng[\"auc\"] = L.groupby([\"snapshot_date\", \"billing_region\"]).apply(lambda d: roc_auc_score(d.churned_30d, d.p))\nprint(g.round(3).to_string())\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "The model is well calibrated everywhere except NE: +0.9 points in April (2.7% observed vs 1.7% predicted) and +2.1 points in May (7.2% vs 5.1%).\n\nQuestion 2, competing explanations for the NE gap:\n- **H1, label artifact.** The v5.0 corrupt-timestamp events were excluded; active customers may have been labelled churned.\n- **H2, a real shock the features cannot see.** Something changed in NE (the v5.0 release, the competitor promo) that no feature encodes.\n- **H3, input drift.** The model's inputs moved in NE, and the model extrapolates badly.\n\nQuestion 3, tests that separate them: rebuild the labels with the corrupt events placed in time by their neighbouring (time-ordered) event ids, for diagnosis only (H1); check the release and promo logs (H2); track the NE feature means across snapshots (H3).",
+      "tool_calls": [
+        {
+          "name": "run_python",
+          "arguments": {
+            "code": "L = pd.read_parquet(\"lockbox_preds.parquet\")\nfrom apa.data.snapshots import build_snapshot\n\n# H1: label artifact. Rebuild the April labels with null-timestamp events placed in\n# time via neighbouring event ids (for DIAGNOSIS only; never for features).\nev = events.drop_duplicates()\nknown = ev.dropna(subset=[\"event_ts\"]).set_index(\"event_id\")[\"event_ts\"].sort_index()\npos = np.clip(np.searchsorted(known.index.to_numpy(), ev.event_id.to_numpy()), 0, len(known) - 1)\nrepaired = ev.assign(event_ts=ev.event_ts.fillna(pd.Series(known.iloc[pos].to_numpy(), index=ev.index)))\ntabs = dict(accounts=accounts, events=repaired)\nfor snap in [\"2026-04-01\", \"2026-05-01\"]:\n    fixed = build_snapshot(tabs, snap, events=repaired).set_index(\"account_id\")[\"churned_30d\"]\n    cur = L[(L.snapshot_date == snap) & (L.billing_region == \"NE\")].set_index(\"account_id\")\n    flip = (cur.churned_30d == 1) & (fixed.reindex(cur.index) == 0)\n    print(f\"NE {snap}: {int(cur.churned_30d.sum())} labelled churners; {int(flip.sum())} were active on the \"\n          f\"repaired timeline -> observed rate {cur.churned_30d.mean():.3f}, repaired {(cur.churned_30d & ~flip).mean():.3f}, \"\n          f\"predicted {cur.p.mean():.3f}\")\n\n# H2: a real shock the features cannot see yet. What changed in NE, and when?\nprint(\"\\nreleases:\\n\", releases.to_string(index=False))\nprint(\"\\ncompetitor promos:\\n\", competitor_promos[[\"competitor\", \"region\", \"start\", \"end\"]].to_string(index=False))\n\n# H3: do the model's inputs move? (if not, the model cannot react)\nfrom apa.cache import modeling_table\n_, panel, X = modeling_table()\nne = (panel.billing_region == \"NE\").to_numpy()\nprint(\"\\nNE model inputs by snapshot:\")\nprint(X.loc[ne, [\"days_since_last_action\", \"actions_30d\", \"tickets_30d\"]].groupby(panel.loc[ne, \"snapshot_date\"].to_numpy())\n      .mean().loc[\"2026-01-01\":].round(3).to_string())\n\n# the same exclusion also touches the FEATURES: actions_30d at 2026-05-01 counts April events\nfrom apa.features import compute_feature\nspec = dict(name=\"a30\", table=\"events\", column=\"event_id\", agg=\"count\", window_days=30,\n            filter=\"event_type == 'billable_action'\")\nmay = panel[(panel.snapshot_date == \"2026-05-01\") & (panel.billing_region == \"NE\")]\na_clean = compute_feature(spec, dict(events=ev.dropna(subset=[\"event_ts\"])), may).mean()\na_rep = compute_feature(spec, dict(events=repaired), may).mean()\nprint(f\"\\nNE 2026-05-01 actions_30d: {a_clean:.2f} with corrupt events excluded, {a_rep:.2f} on the repaired timeline\")\n"
+          }
+        }
+      ]
+    },
+    {
+      "text": "**Answers**\n\n1. **Where it is wrong:** only in NE, and only in the lockbox months (+0.9 points in April, +2.1 in May). Other regions are within \u00b10.6 points.\n\n2-3. **What the tests show:**\n- **April is a label artifact (H1 confirmed).** 24 of the 71 NE \"churners\" at 2026-04-01 were active on the repaired timeline. The repaired churn rate (1.8%) matches the prediction (1.7%). The model was right, and the labels were wrong.\n- **May is real, and the model only partly sees it (H2).** Repairing the labels changes nothing in May (7.2%). The competitor promo (Apr 1 to May 15) and the v5.0 sync bug are both NE-specific, and no feature encodes either.\n- **The model moved in May partly for the wrong reason (H3).** NE actions_30d \"fell\" from 10.1 to 7.2, but on the repaired timeline it is 10.0: the drop is created by excluding the corrupt April events. The real signal the model had was tickets_30d (0.15 \u2192 0.61).\n\n4. **Implications:**\n- *Labels:* do not train or evaluate on NE April 2026 labels as they stand. Either repair them, clearly marked as imputed, or exclude that slice.\n- *Features:* the corrupt-event exclusion also biases window features for the following 30 days. Flag affected accounts and add an `in_corrupt_window` indicator, or compute activity from the repaired timeline for those accounts.\n- *Model:* no retraining will fix H2 from these features. Candidates: an exposure feature for regional campaigns and releases (point-in-time, from the release and promo logs), plus drift monitoring on NE (Chapter 5). The size of each cause is a causal question (Part III).",
+      "tool_calls": []
+    }
+  ]
+}

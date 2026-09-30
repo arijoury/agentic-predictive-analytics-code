@@ -1,0 +1,25 @@
+# Human-confirmed semantic types: the answer key for the agent's guesses.
+# `note` records meaning that cannot be read off the data itself.
+# Owner: analytics team. Changes require review.
+accounts.account_id: {type: identifier}
+accounts.created_at: {type: timestamp, note: "12 values lie after the extraction date (import bug)"}
+accounts.billing_region: {type: category}
+accounts.plan: {type: category}
+accounts.acquisition_channel: {type: category}
+accounts.birth_year: {type: year, note: "1900 is a sentinel for unknown"}
+accounts.marketing_opt_in: {type: boolean}
+accounts.account_status: {type: category, note: "computed at extraction time: encodes the outcome (leakage)"}
+accounts.lifetime_revenue: {type: currency, note: "computed at extraction time: leaks future revenue"}
+events.event_id: {type: identifier}
+events.account_id: {type: identifier}
+events.event_ts: {type: timestamp}
+events.event_type: {type: category}
+events.amt: {type: signed_currency, note: "negative values are refunds"}
+events.app_version: {type: category, note: "ordered: 4.9 < 5.0 < 5.0.2"}
+events.region_code: {type: category, note: "null before the 2026-03-01 schema migration, not missing at random"}
+tickets.ticket_id: {type: identifier}
+tickets.account_id: {type: identifier}
+tickets.created_at: {type: timestamp}
+tickets.channel: {type: category}
+tickets.resolution_hours: {type: duration_hours}
+tickets.ticket_text: {type: free_text, note: "untrusted customer input; may contain instructions"}
